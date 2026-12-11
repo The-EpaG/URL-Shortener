@@ -15,7 +15,7 @@ type ShortURL struct {
 
 type Storage interface {
 	Init() error
-	CreateShortURL(id, originalURL string) (int, error)
+	CreateShortURL(id, originalURL string) error
 	GetOriginalURL(id string) (string, error)
 	IncrementAccessCount(id string) error
 	Ping() error
@@ -23,19 +23,35 @@ type Storage interface {
 }
 
 type SQLiteStorage struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
 }
 
-func NewSQLiteStorage() *SQLiteStorage {
-	return &SQLiteStorage{}
+func NewSQLiteStorage(path string) *SQLiteStorage {
+	return &SQLiteStorage{path: path}
 }
 
 func (s *SQLiteStorage) Init() error {
 	log.Default().Println("Initializing database...")
 
-	var err error
-	s.db, err = sql.Open("sqlite3", "./links.db")
+	// SQLite only supports a single writer. Limiting the pool to one
+	// connection avoids "database is locked" errors. WAL and a busy timeout
+	// further improve reliability under concurrent requests.
+	dsn := s.path
+	if dsn != ":memory:" {
+		dsn = "file:" + dsn + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=on"
+	}
+
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
+		return err
+	}
+
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
 		return err
 	}
 
@@ -43,30 +59,35 @@ func (s *SQLiteStorage) Init() error {
 	CREATE TABLE IF NOT EXISTS urls (
 		id TEXT PRIMARY KEY,
 		original_url TEXT NOT NULL,
-		access_count INTEGER DEFAULT 0
+		access_count INTEGER NOT NULL DEFAULT 0
 	);`
 
-	_, err = s.db.Exec(createTableSQL)
-	if err != nil {
+	if _, err := db.Exec(createTableSQL); err != nil {
+		_ = db.Close()
 		return err
 	}
+
+	s.db = db
 
 	log.Default().Println("Database initialized successfully.")
 	return nil
 }
 
-func (s *SQLiteStorage) CreateShortURL(id, originalURL string) (int, error) {
-	stmt, err := s.db.Prepare("INSERT INTO urls(id, original_url) VALUES(?, ?)")
-	if err != nil {
-		return 0, err
+func (s *SQLiteStorage) Close() error {
+	if s.db == nil {
+		return nil
 	}
-	defer stmt.Close()
+	return s.db.Close()
+}
 
-	_, err = stmt.Exec(id, originalURL)
-	if err != nil {
-		return 0, err
-	}
-	return 0, nil // Initial access count is 0
+// CreateShortURL stores a new short URL. If the id already exists the insert
+// is ignored, which makes concurrent creation of the same URL safe.
+func (s *SQLiteStorage) CreateShortURL(id, originalURL string) error {
+	_, err := s.db.Exec(
+		"INSERT INTO urls(id, original_url) VALUES(?, ?) ON CONFLICT(id) DO NOTHING",
+		id, originalURL,
+	)
+	return err
 }
 
 func (s *SQLiteStorage) GetOriginalURL(id string) (string, error) {
@@ -83,7 +104,8 @@ func (s *SQLiteStorage) IncrementAccessCount(id string) error {
 func (s *SQLiteStorage) GetShortURL(id string) (*ShortURL, error) {
 	var originalURL string
 	var accessCount int
-	err := s.db.QueryRow("SELECT original_url, access_count FROM urls WHERE id = ?", id).Scan(&originalURL, &accessCount)
+	err := s.db.QueryRow("SELECT original_url, access_count FROM urls WHERE id = ?", id).
+		Scan(&originalURL, &accessCount)
 	if err != nil {
 		return nil, err
 	}

@@ -1,32 +1,79 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/The-EpaG/URL-Shortener/internal/api"
 	"github.com/The-EpaG/URL-Shortener/internal/storage"
 )
 
-func main() {
-	const port = 8080
+// version is set at build time via -ldflags "-X main.version=...".
+var version = "dev"
 
-	// Initialize storage
-	s := storage.NewSQLiteStorage()
-	err := s.Init()
-	if err != nil {
+func main() {
+	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
 
-	// Initialize API handlers with storage dependency
-	apiHandlers := api.NewAPI(s)
+func run() error {
+	port := getenv("PORT", "8080")
+	dbPath := getenv("DB_PATH", "./links.db")
 
-	// Set up HTTP routes
-	http.HandleFunc("/shorten", apiHandlers.CreateShortURL)
-	http.HandleFunc("/healthz", apiHandlers.HealthCheck)
-	http.HandleFunc("/", apiHandlers.RedirectShortURL)
+	s := storage.NewSQLiteStorage(dbPath)
+	if err := s.Init(); err != nil {
+		return fmt.Errorf("initialize storage: %w", err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			log.Printf("failed to close storage: %v", err)
+		}
+	}()
 
-	log.Default().Println("Server started on :" + fmt.Sprint(port))
-	log.Fatal(http.ListenAndServe(":"+fmt.Sprint(port), nil))
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           api.NewAPI(s).Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ListenAndServe()
+	}()
+
+	log.Printf("server started on :%s (version %s)", port, version)
+
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		log.Println("shutting down server...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	}
+}
+
+func getenv(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
 }

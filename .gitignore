@@ -32,4 +32,11 @@ go.work.sum
 # .vscode/
 
 main.o
+url-shortener
 links.db
+links.db-shm
+links.db-wal
+
+# Build artifacts
+/bin/
+/dist/
