@@ -29,7 +29,7 @@ This project provides a robust and easy-to-deploy URL shortening service. It's d
 Prebuilt binaries for Linux amd64 are attached to every [release](https://github.com/The-EpaG/URL-Shortener/releases).
 
 ```shell
-VERSION=v1.0.0
+VERSION=v1.0.1
 BASE_URL="https://github.com/The-EpaG/URL-Shortener/releases/download/${VERSION}"
 
 curl -fLO "${BASE_URL}/url-shortener-${VERSION}-linux-amd64"
@@ -145,7 +145,7 @@ make all      # lint + test + build
 
 `VERSION` can be overridden for builds and releases, for example:
 ```shell
-VERSION=v1.0.0 make release
+VERSION=v1.0.1 make release
 ```
 
 The tests use temporary SQLite databases and do not touch `links.db`.
