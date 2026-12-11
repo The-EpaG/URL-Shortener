@@ -359,3 +359,79 @@ func TestValidateURL(t *testing.T) {
 		})
 	}
 }
+
+type failingReadBackStorage struct {
+	*fakeStorage
+	getCalls int
+}
+
+func (s *failingReadBackStorage) GetShortURL(id string) (*storage.ShortURL, error) {
+	s.getCalls++
+	if s.getCalls == 2 {
+		return nil, errors.New("boom")
+	}
+	return s.fakeStorage.GetShortURL(id)
+}
+
+func TestCreateShortURLReadBackError(t *testing.T) {
+	store := &failingReadBackStorage{fakeStorage: newFakeStorage()}
+
+	rec := doRequest(t, store, http.MethodPost, "/shorten", `{"original_url":"https://example.com"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+}
+
+type collisionAfterInsertStorage struct {
+	*fakeStorage
+	getCalls int
+}
+
+func (s *collisionAfterInsertStorage) GetShortURL(id string) (*storage.ShortURL, error) {
+	s.getCalls++
+	if s.getCalls == 1 {
+		return nil, sql.ErrNoRows
+	}
+	return &storage.ShortURL{ID: id, Original: "https://different.example"}, nil
+}
+
+func TestCreateShortURLCollisionAfterInsert(t *testing.T) {
+	store := &collisionAfterInsertStorage{fakeStorage: newFakeStorage()}
+
+	rec := doRequest(t, store, http.MethodPost, "/shorten", `{"original_url":"https://example.com"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusConflict)
+	}
+}
+
+func TestRoutesRejectInvalidPaths(t *testing.T) {
+	tests := []string{"/", "/one/two"}
+
+	for _, target := range tests {
+		t.Run(target, func(t *testing.T) {
+			rec := doRequest(t, newFakeStorage(), http.MethodGet, target, "")
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+			}
+		})
+	}
+}
+
+func TestRedirectShortURLIncrementsOnEveryRequest(t *testing.T) {
+	store := newFakeStorage()
+	store.seed("abc123", "https://example.com")
+
+	for range 3 {
+		rec := doRequest(t, store, http.MethodGet, "/abc123", "")
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusFound)
+		}
+	}
+
+	store.mu.Lock()
+	count := store.urls["abc123"].AccessCount
+	store.mu.Unlock()
+	if count != 3 {
+		t.Errorf("access count = %d, want 3", count)
+	}
+}

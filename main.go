@@ -25,6 +25,10 @@ func main() {
 }
 
 func run() error {
+	return runWithContext(context.Background())
+}
+
+func runWithContext(parent context.Context) error {
 	port := getenv("PORT", "8080")
 	dbPath := getenv("DB_PATH", "./links.db")
 
@@ -47,7 +51,7 @@ func run() error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	errCh := make(chan error, 1)
